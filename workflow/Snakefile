@@ -64,12 +64,13 @@ rule all:
         expand("Sample_{sample}/transcript_matrix.tsv", sample=SAMPLES),
         # Gene-level matrices
         expand("Sample_{sample}/gene_matrix.tsv", sample=SAMPLES),
-        "multiqc_report.html"
+        expand("Sample_{sample}/saturation_curves.png", sample=SAMPLES),
+        "multiqc_report.html", "sample_logs.csv"
 
 # Rule 1: Run cutadapt to identify primers and create info file
 rule cutadapt_identify:
     input:
-        fastq = "Sample_{sample}/{sample}.fastq"
+        fastq = "Sample_{sample}/{sample}.fastq.gz"
         #fastq = lambda wildcards: os.path.join(config["raw_data_dir"], f"Sample_{wildcards.sample}", f"{wildcards.sample}.fastq.gz")
     output:
         info = "Sample_{sample}/cutadapt_linked.txt"
@@ -103,7 +104,8 @@ rule process_reads:
         no_primer = "Sample_{sample}/no_primer_reads.txt",
         info_tsv = "Sample_{sample}/adapter_info.tsv"
     params:
-        script = config.get("process_reads_script", "script/process_read_fastq_para.py")
+        script = config.get("process_reads_script", "script/process_read_fastq_para.py"),
+        platform = config.get("sequencer", "ont").lower()
     log:
         "Sample_{sample}/process_reads.log"
     threads: 36
@@ -123,6 +125,7 @@ rule process_reads:
             --single_primer_output {output.single_primer} \
             --no_primer_output {output.no_primer} \
             --info_tsv {output.info_tsv} \
+            --platform {params.platform} \
             > {log} 2>&1
         """
 
@@ -262,6 +265,40 @@ rule umi_dedup:
         python script/dedup_bam.py \
             --input {input.bam} \
             --output {output.deduped_bam} \
+            > {log} 2>&1
+        """
+
+# Rule: Calculate saturation curves from deduplicated BAM files
+rule saturation_analysis:
+    input:
+        bam = "Sample_{sample}/deduped.bam"
+    output:
+        tsv = "Sample_{sample}/saturation_saturation.tsv",
+        plot_png = "Sample_{sample}/saturation_curves.png",
+        plot_pdf = "Sample_{sample}/saturation_curves.pdf"
+    params:
+        output_prefix = "Sample_{sample}/saturation",
+        sample_name = lambda wildcards: wildcards.sample,
+        saturation_script = config.get("saturation_script", "script/calculate_saturation.py"),
+        gtf = config.get("ref_gtf", "/mnt/ccrsf-ifx/RefGenomes/hg38/GTF/gencode.v44.annotation.gtf"),
+        fractions = config.get("saturation_fractions", "0.01,0.02,0.03,0.04,0.05,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0")
+    log:
+        "Sample_{sample}/saturation_analysis.log"
+    threads:
+        8
+    resources:
+        mem_mb = 128000,
+        time = "24:00:00",
+        partition = "norm"
+    shell:
+        """
+        source ~/py311/bin/activate
+        python {params.saturation_script} \
+            --bam {input.bam} \
+            --gtf {params.gtf} \
+            --output_prefix {params.output_prefix} \
+            --sample {params.sample_name} \
+            --fractions "{params.fractions}" \
             > {log} 2>&1
         """
 
@@ -405,20 +442,21 @@ rule generate_transcript_matrix:
     output:
         matrix = "Sample_{sample}/transcript_matrix.tsv"
     params:
-        matrix_script = config.get("transcript_matrix_script", "script/transcript_matrix.py")
+        matrix_script = config.get("transcript_matrix_script", "script/transcript_matrix_mp.py")
     log:
         "Sample_{sample}/generate_transcript_matrix.log"
     threads: 16
     resources:
         mem_mb = 350000,
-        time = "12:00:00",
+        time = "24:00:00",
         partition = "norm"
     shell:
         """
-        # Generate matrix from featureCounts output
+        source ~/py311/bin/activate
         python {params.matrix_script} \
             -i {input.counts} \
-            -o {output.matrix} > {log} 2>&1
+            -o {output.matrix} \
+            -p 16 > {log} 2>&1
         """
 
 # Rule 11a.2: Filter transcript matrix
@@ -454,8 +492,8 @@ rule transcript_matrix_to_mtx:
         filtered_matrix = "Sample_{sample}/transcript_filtered_matrix.tsv"
     output:
         final_matrix = "Sample_{sample}/transcript_matrix.mtx",
-        genes_file = "Sample_{sample}/transcript_matrix.genes.txt",
-        barcodes_file = "Sample_{sample}/transcript_matrix.barcodes.txt"
+        genes_file = "Sample_{sample}/transcript_matrix.genes.tsv",
+        barcodes_file = "Sample_{sample}/transcript_matrix.barcodes.tsv"
     params:
         tsv2mtx_script = config.get("tsv2mtx_script", "script/tsv2mtx.py")
     log:
@@ -480,7 +518,7 @@ rule generate_gene_matrix:
     output:
         matrix = "Sample_{sample}/gene_matrix.tsv"
     params:
-        matrix_script = config.get("transcript_matrix_script", "script/transcript_matrix.py")
+        matrix_script = config.get("transcript_matrix_script", "script/transcript_matrix_mp.py")
     log:
         "Sample_{sample}/generate_gene_matrix.log"
     threads: 16
@@ -493,7 +531,8 @@ rule generate_gene_matrix:
         # Generate matrix from featureCounts output
         python {params.matrix_script} \
             -i {input.counts} \
-            -o {output.matrix} > {log} 2>&1
+            -o {output.matrix} \
+            -p 16 > {log} 2>&1
         """
 
 # Rule 11b.2: Filter gene matrix
@@ -529,8 +568,8 @@ rule gene_matrix_to_mtx:
         filtered_matrix = "Sample_{sample}/gene_filtered_matrix.tsv"
     output:
         final_matrix = "Sample_{sample}/gene_matrix.mtx",
-        genes_file = "Sample_{sample}/gene_matrix.genes.txt",
-        barcodes_file = "Sample_{sample}/gene_matrix.barcodes.txt"
+        genes_file = "Sample_{sample}/gene_matrix.genes.tsv",
+        barcodes_file = "Sample_{sample}/gene_matrix.barcodes.tsv"
     params:
         tsv2mtx_script = config.get("tsv2mtx_script", "script/tsv2mtx.py")
     log:
@@ -620,4 +659,26 @@ rule multiqc:
     shell:
         """
         multiqc -f -n multiqc_report.html ./ > {log} 2>&1
+        """
+
+# Rule 15: Generate log summary reports
+rule log_parser:
+    input:
+        multiqc_report = "multiqc_report.html"
+    output:
+        log_summary = "sample_logs.csv",
+        read_flow = "sample_logs_read_flow.csv"
+    params:
+        parser_script = "script/sc_log_parser.py",
+        results_dir = "./"
+    log:
+        "sc_log_parser.log"
+    threads: 4
+    resources:
+        mem_mb = 16000,
+        time = "30:00",
+        partition = "short"
+    shell:
+        """
+        python {params.parser_script} {params.results_dir} {output.log_summary} > {log} 2>&1
         """

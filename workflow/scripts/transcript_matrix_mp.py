@@ -5,7 +5,7 @@ This script handles the case where a read is assigned to multiple transcripts.
 Uses a pickle-compatible approach for multiprocessing with large files.
 
 Usage:
-    python transcript_matrix_solution3.py -i featureCounts_assignment.txt -o transcript_matrix.tsv
+    python transcript_matrix_mp.py -i featureCounts_assignment.txt -o transcript_matrix.tsv
 
 Arguments:
     -i, --input     Input featureCounts assignment file
@@ -225,21 +225,30 @@ def main():
     
     print(f"Found {len(all_cells)} cells and {len(all_transcripts)} transcripts")
     
-    # Convert the nested dictionary to a proper count matrix
-    print("Creating count matrix dataframe...")
+    # Create a transcript-oriented matrix (transcripts as rows, cells as columns)
+    print("Creating transcript-by-cell count matrix...")
+    # First create a transcript-oriented dictionary
+    transcript_cell_counts = {}
+    for transcript in all_transcripts:
+        transcript_cell_counts[transcript] = {}
+        for cell in all_cells:
+            # Get the count from the cell-transcript dictionary
+            cell_data = transcript_counts.get(cell, {})
+            transcript_cell_counts[transcript][cell] = cell_data.get(transcript, 0)
+    
+    # Create DataFrame with transcripts as rows, cells as columns
     matrix_data = []
-    for cell in all_cells:
-        row = {'cell_barcode': cell}
-        cell_data = transcript_counts.get(cell, {})
-        for transcript in all_transcripts:
-            row[transcript] = cell_data.get(transcript, 0)
+    for transcript in all_transcripts:
+        row = {'transcript_id': transcript}
+        for cell in all_cells:
+            row[cell] = transcript_cell_counts[transcript][cell]
         matrix_data.append(row)
     
     # Create the count matrix dataframe
     if matrix_data:
         print("Converting to pandas DataFrame...")
         df = pd.DataFrame(matrix_data)
-        df = df.set_index('cell_barcode')
+        df = df.set_index('transcript_id')
         
         # Fill NaN with 0
         df = df.fillna(0)
@@ -256,10 +265,11 @@ def main():
         total_umis = df.sum().sum()
         print(f"Total UMIs counted: {total_umis}")
         print(f"Average UMIs per cell: {total_umis / len(all_cells):.2f}")
+        print(f"Average UMIs per transcript: {total_umis / len(all_transcripts):.2f}")
         
         # Check for empty cells or transcripts
-        empty_cells = (df.sum(axis=1) == 0).sum()
-        empty_transcripts = (df.sum(axis=0) == 0).sum()
+        empty_cells = (df.sum(axis=0) == 0).sum()
+        empty_transcripts = (df.sum(axis=1) == 0).sum()
         
         if empty_cells > 0:
             print(f"Warning: {empty_cells} cells have no assigned UMIs")
