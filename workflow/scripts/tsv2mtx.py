@@ -16,7 +16,7 @@ def convert_tsv_to_mtx(tsv_file, output_prefix):
     
     Args:
         tsv_file: Path to input TSV file with genes as rows and cells as columns
-        output_prefix: Prefix for output files (will create prefix.mtx, prefix.features.tsv, prefix.barcodes.tsv)
+        output_prefix: Prefix for output directory (will create matrix.mtx, features.tsv, barcodes.tsv)
     """
     # Load the matrix
     print(f"Loading matrix from {tsv_file}...")
@@ -30,9 +30,9 @@ def convert_tsv_to_mtx(tsv_file, output_prefix):
     os.makedirs(os.path.dirname(output_prefix) if os.path.dirname(output_prefix) else '.', exist_ok=True)
     
     # Create standard output filenames
-    mtx_file = f"{output_prefix}.mtx"
-    features_file = f"{output_prefix}.features.tsv"
-    barcodes_file = f"{output_prefix}.barcodes.tsv"
+    mtx_file = f"{output_prefix}/matrix.mtx"
+    features_file = f"{output_prefix}/features.tsv"
+    barcodes_file = f"{output_prefix}/barcodes.tsv"
     
     # Convert matrix to COO format for coordinate output
     sparse_matrix = scipy.sparse.coo_matrix(mat.values)
@@ -77,7 +77,7 @@ def main():
     if len(sys.argv) != 3:
         print("Usage: python tsv2mtx.py input_matrix.tsv output_prefix")
         print("  Example: python tsv2mtx.py filtered_matrix.tsv ./results/matrix")
-        print("  Will create matrix.mtx, matrix.features.tsv, and matrix.barcodes.tsv")
+        print("  Will create matrix.mtx, features.tsv, and barcodes.tsv")
         sys.exit(1)
     
     tsv_file = sys.argv[1]

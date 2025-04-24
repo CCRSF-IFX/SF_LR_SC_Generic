@@ -273,7 +273,7 @@ rule saturation_analysis:
     input:
         bam = "Sample_{sample}/deduped.bam"
     output:
-        tsv = "Sample_{sample}/saturation_saturation.tsv",
+        tsv = "Sample_{sample}/saturation.tsv",
         plot_png = "Sample_{sample}/saturation_curves.png",
         plot_pdf = "Sample_{sample}/saturation_curves.pdf"
     params:
@@ -281,7 +281,8 @@ rule saturation_analysis:
         sample_name = lambda wildcards: wildcards.sample,
         saturation_script = config.get("saturation_script", "script/calculate_saturation.py"),
         gtf = config.get("ref_gtf", "/mnt/ccrsf-ifx/RefGenomes/hg38/GTF/gencode.v44.annotation.gtf"),
-        fractions = config.get("saturation_fractions", "0.01,0.02,0.03,0.04,0.05,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0")
+        fractions = config.get("saturation_fractions", "0.01,0.02,0.03,0.04,0.05,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0"),
+        max_reads = config.get("saturation_max_reads", 5000000)
     log:
         "Sample_{sample}/saturation_analysis.log"
     threads:
@@ -299,6 +300,7 @@ rule saturation_analysis:
             --output_prefix {params.output_prefix} \
             --sample {params.sample_name} \
             --fractions "{params.fractions}" \
+            --max_reads {params.max_reads} \
             > {log} 2>&1
         """
 
@@ -491,11 +493,12 @@ rule transcript_matrix_to_mtx:
     input:
         filtered_matrix = "Sample_{sample}/transcript_filtered_matrix.tsv"
     output:
-        final_matrix = "Sample_{sample}/transcript_matrix.mtx",
-        genes_file = "Sample_{sample}/transcript_matrix.genes.tsv",
-        barcodes_file = "Sample_{sample}/transcript_matrix.barcodes.tsv"
+        final_matrix = "Sample_{sample}/transcript_matrix/matrix.mtx",
+        genes_file = "Sample_{sample}/transcript_matrix/features.tsv",
+        barcodes_file = "Sample_{sample}/transcript_matrix/barcodes.tsv"
     params:
-        tsv2mtx_script = config.get("tsv2mtx_script", "script/tsv2mtx.py")
+        tsv2mtx_script = config.get("tsv2mtx_script", "script/tsv2mtx.py"),
+        prefix = "Sample_{sample}/transcript_matrix"
     log:
         "Sample_{sample}/transcript_matrix_to_mtx.log"
     threads: 16
@@ -508,7 +511,7 @@ rule transcript_matrix_to_mtx:
         # Convert to matrix market format
         source /mnt/ccrsf-ifx/Software/tools/Anaconda/3.11/etc/profile.d/conda.sh
         conda activate umi-tools
-        python {params.tsv2mtx_script} {input.filtered_matrix} {output.final_matrix} > {log} 2>&1
+        python {params.tsv2mtx_script} {input.filtered_matrix} {params.prefix} > {log} 2>&1
         """
 
 # Rule 11b.1: Generate initial gene matrix from feature counts
@@ -567,11 +570,12 @@ rule gene_matrix_to_mtx:
     input:
         filtered_matrix = "Sample_{sample}/gene_filtered_matrix.tsv"
     output:
-        final_matrix = "Sample_{sample}/gene_matrix.mtx",
-        genes_file = "Sample_{sample}/gene_matrix.genes.tsv",
-        barcodes_file = "Sample_{sample}/gene_matrix.barcodes.tsv"
+        final_matrix = "Sample_{sample}/gene_matrix/matrix.mtx",
+        genes_file = "Sample_{sample}/gene_matrix/features.tsv",
+        barcodes_file = "Sample_{sample}/gene_matrix/barcodes.tsv"
     params:
-        tsv2mtx_script = config.get("tsv2mtx_script", "script/tsv2mtx.py")
+        tsv2mtx_script = config.get("tsv2mtx_script", "script/tsv2mtx.py"),
+        prefix = "Sample_{sample}/gene_matrix"
     log:
         "Sample_{sample}/gene_matrix_to_mtx.log"
     threads: 16
@@ -584,7 +588,7 @@ rule gene_matrix_to_mtx:
         # Convert to matrix market format
         source /mnt/ccrsf-ifx/Software/tools/Anaconda/3.11/etc/profile.d/conda.sh
         conda activate umi-tools
-        python {params.tsv2mtx_script} {input.filtered_matrix} {output.final_matrix} > {log} 2>&1
+        python {params.tsv2mtx_script} {input.filtered_matrix} {params.prefix} > {log} 2>&1
         """
 
 # Rule 12: Create transcript-to-gene mapping
@@ -645,8 +649,8 @@ rule transcript_to_gene_matrix:
 # Rule 14: Run MultiQC for quality control reporting
 rule multiqc:
     input:
-        transcript_matrices = expand("Sample_{sample}/transcript_matrix.mtx", sample=SAMPLES),
-        gene_matrices = expand("Sample_{sample}/gene_matrix.mtx", sample=SAMPLES)
+        transcript_matrices = expand("Sample_{sample}/transcript_matrix/matrix.mtx", sample=SAMPLES),
+        gene_matrices = expand("Sample_{sample}/gene_matrix/matrix.mtx", sample=SAMPLES)
     output:
         report = "multiqc_report.html"
     log:

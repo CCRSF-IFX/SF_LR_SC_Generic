@@ -1,15 +1,15 @@
-raw_data_dir: "/mnt/ccrsf-static/nanopore/RobertKreitman_CS036272_ONT-6SCell_082324/pacbio_10x3p/Revio_Kinnex_PBMC_10x3p"
+raw_data_dir: "/mnt/ccrsf-static/nanopore/RobertKreitman_CS036272_ONT-6SCell_082324/Analysis1/RobertKreitman_CS036272_ONT-6SCell_082324"
 single_cell_kit: "10X_3prime" 
 ref_genome: "/mnt/ccrsf-ifx/RefGenomes/hg38_SEQC/hg38.fa"
 ref_gtf: "/mnt/ccrsf-ifx/RefGenomes/hg38/GTF/gencode.v44.annotation.gtf"
 min_expressing_cells: 6  # Minimum number of cells expressing a transcript
 min_transcript_counts: 20  # Minimum count threshold for a transcript
-sequencer: "pacbio" # Define error rate for cutadapt to find adapters
+sequencer: "ont" # Define error rate for cutadapt to find adapters
 set_cell_number: # Set the cell number for umi_tools, or let umi_tools to decide
 # Paths to tools/scripts
 process_reads_script: "script/process_read_fastq_para.py"
 filter_whitelist_script: "script/filter_whitelist.py"
-transcript_matrix_script: "script/transcript_matrix.py"
+transcript_matrix_script: "script/transcript_matrix_mp.py"
 filter_transcripts_script: "script/filter_transcripts.py"
 stringtie_path: "/mnt/ccrsf-ifx/Software/tools/stringtie/v300/stringtie/stringtie"
 gffcompare_path: "/mnt/ccrsf-ifx/Software/tools/gffcompare/v0.12.6/gffcompare-0.12.6.Linux_x86_64/gffcompare"
@@ -18,6 +18,9 @@ tsv2mtx_script: "script/tsv2mtx.py"
 create_tx2gene_script: "script/create_tx2gene.py"
 tx2gene_matrix_script: "script/tx2gene_matrix.py"
 
+saturation_script: "script/calculate_saturation.py"
+saturation_fractions: "0.01,0.02,0.03,0.04,0.05,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0"
+saturation_max_reads: 5000000
 #Genome reference
 genomes:
   hg38:
