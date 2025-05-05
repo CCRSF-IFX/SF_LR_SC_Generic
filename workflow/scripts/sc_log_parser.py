@@ -237,39 +237,44 @@ def extract_filter_transcript_matrix_stats(log_file):
     with open(log_file, 'r') as f:
         content = f.read()
         
-        # Extract cell and transcript counts from original matrix
-        # Try both Unicode × and regular x character to handle both formats
-        original_matrix_match = re.search(r'Original matrix: (\d+) cells[\s×x\s]+(\d+) transcripts', content)
-        if original_matrix_match:
-            stats['filt_trans_orig_cells'] = int(original_matrix_match.group(1))
-            stats['filt_trans_orig_transcripts'] = int(original_matrix_match.group(2))
+        # Extract matrix dimensions - look for the new format where transcripts are rows and cells are columns
+        matrix_dimensions_match = re.search(r'Matrix dimensions: (\d+) rows × (\d+) columns', content)
+        if matrix_dimensions_match:
+            # In this format, rows are transcripts and columns are cells
+            stats['filt_trans_orig_transcripts'] = int(matrix_dimensions_match.group(1))
+            stats['filt_trans_orig_cells'] = int(matrix_dimensions_match.group(2))
             
+        # Extract matrix information from the "Original matrix" line 
+        original_matrix_match = re.search(r'Original matrix: (\d+) transcripts × (\d+) cells', content)
+        if original_matrix_match:
+            stats['filt_trans_orig_transcripts'] = int(original_matrix_match.group(1))
+            stats['filt_trans_orig_cells'] = int(original_matrix_match.group(2))
+        
         # Extract total non-zero entries in original matrix
         nonzero_match = re.search(r'Total non-zero entries: (\d+)', content)
         if nonzero_match:
             stats['filt_trans_orig_nonzero'] = int(nonzero_match.group(1))
             
         # Extract transcripts with min UMIs
-        min_umi_match = re.search(r'Transcripts with at least \d+ UMIs: (\d+) / \d+', content)
+        min_umi_match = re.search(r'Transcripts with at least \d+ UMIs: (\d+) / (\d+)', content)
         if min_umi_match:
             stats['filt_trans_min_umi_count'] = int(min_umi_match.group(1))
             
         # Extract transcripts with min cell detection
-        min_cell_match = re.search(r'Transcripts detected in at least \d+ cells: (\d+) / \d+', content)
+        min_cell_match = re.search(r'Transcripts detected in at least \d+ cells: (\d+) / (\d+)', content)
         if min_cell_match:
             stats['filt_trans_min_cell_count'] = int(min_cell_match.group(1))
             
         # Extract transcripts passing both filters
-        pass_both_match = re.search(r'Transcripts passing both filters: (\d+) / \d+', content)
+        pass_both_match = re.search(r'Transcripts passing both filters: (\d+) / (\d+)', content)
         if pass_both_match:
             stats['filt_trans_pass_both'] = int(pass_both_match.group(1))
             
-        # Extract filtered matrix stats
-        # Try both Unicode × and regular x character to handle both formats
-        filtered_matrix_match = re.search(r'Filtered matrix: (\d+) cells[\s×x\s]+(\d+) transcripts', content)
+        # Extract filtered matrix stats in the new format
+        filtered_matrix_match = re.search(r'Filtered matrix: (\d+) transcripts × (\d+) cells', content)
         if filtered_matrix_match:
-            stats['filt_trans_final_cells'] = int(filtered_matrix_match.group(1))
-            stats['filt_trans_final_transcripts'] = int(filtered_matrix_match.group(2))
+            stats['filt_trans_final_transcripts'] = int(filtered_matrix_match.group(1))
+            stats['filt_trans_final_cells'] = int(filtered_matrix_match.group(2))
             
         # Extract final non-zero entries
         final_nonzero_match = re.search(r'Total non-zero entries: (\d+)', content)
@@ -293,12 +298,18 @@ def extract_filter_gene_matrix_stats(log_file):
     with open(log_file, 'r') as f:
         content = f.read()
         
-        # Extract cell and gene counts from original matrix
-        # Try both Unicode × and regular x character to handle both formats
-        original_matrix_match = re.search(r'Original matrix: (\d+) cells[\s×x\s]+(\d+) transcripts', content)
+        # Extract matrix dimensions - look for the new format where transcripts (genes) are rows and cells are columns
+        matrix_dimensions_match = re.search(r'Matrix dimensions: (\d+) rows × (\d+) columns', content)
+        if matrix_dimensions_match:
+            # In this format, rows are genes and columns are cells
+            stats['filt_gene_orig_genes'] = int(matrix_dimensions_match.group(1))
+            stats['filt_gene_orig_cells'] = int(matrix_dimensions_match.group(2))
+            
+        # Extract matrix information from the "Original matrix" line
+        original_matrix_match = re.search(r'Original matrix: (\d+) transcripts × (\d+) cells', content)
         if original_matrix_match:
-            stats['filt_gene_orig_cells'] = int(original_matrix_match.group(1))
-            stats['filt_gene_orig_genes'] = int(original_matrix_match.group(2))
+            stats['filt_gene_orig_genes'] = int(original_matrix_match.group(1))
+            stats['filt_gene_orig_cells'] = int(original_matrix_match.group(2))
             
         # Extract total non-zero entries in original matrix
         nonzero_match = re.search(r'Total non-zero entries: (\d+)', content)
@@ -306,26 +317,25 @@ def extract_filter_gene_matrix_stats(log_file):
             stats['filt_gene_orig_nonzero'] = int(nonzero_match.group(1))
             
         # Extract genes with min UMIs
-        min_umi_match = re.search(r'Transcripts with at least \d+ UMIs: (\d+) / \d+', content)
+        min_umi_match = re.search(r'Transcripts with at least \d+ UMIs: (\d+) / (\d+)', content)
         if min_umi_match:
             stats['filt_gene_min_umi_count'] = int(min_umi_match.group(1))
             
         # Extract genes with min cell detection
-        min_cell_match = re.search(r'Transcripts detected in at least \d+ cells: (\d+) / \d+', content)
+        min_cell_match = re.search(r'Transcripts detected in at least \d+ cells: (\d+) / (\d+)', content)
         if min_cell_match:
             stats['filt_gene_min_cell_count'] = int(min_cell_match.group(1))
             
         # Extract genes passing both filters
-        pass_both_match = re.search(r'Transcripts passing both filters: (\d+) / \d+', content)
+        pass_both_match = re.search(r'Transcripts passing both filters: (\d+) / (\d+)', content)
         if pass_both_match:
             stats['filt_gene_pass_both'] = int(pass_both_match.group(1))
             
-        # Extract filtered matrix stats
-        # Try both Unicode × and regular x character to handle both formats
-        filtered_matrix_match = re.search(r'Filtered matrix: (\d+) cells[\s×x\s]+(\d+) transcripts', content)
+        # Extract filtered matrix stats in the new format
+        filtered_matrix_match = re.search(r'Filtered matrix: (\d+) transcripts × (\d+) cells', content)
         if filtered_matrix_match:
-            stats['filt_gene_final_cells'] = int(filtered_matrix_match.group(1))
-            stats['filt_gene_final_genes'] = int(filtered_matrix_match.group(2))
+            stats['filt_gene_final_genes'] = int(filtered_matrix_match.group(1))
+            stats['filt_gene_final_cells'] = int(filtered_matrix_match.group(2))
             
         # Extract final non-zero entries
         final_nonzero_match = re.search(r'Total non-zero entries: (\d+)', content)
@@ -435,11 +445,11 @@ def generate_read_flow_summary(stats):
         ('Unique Reads After Deduplication', stats.get('dedup_output_reads', 'N/A')),
         ('Duplicate Reads Removed', stats.get('dedup_duplicate_reads', 'N/A')),
         ('Total UMIs in Matrix', stats.get('matrix_total_umis', 'N/A')),
-        ('Original Transcript Matrix Size', f"{stats.get('filt_trans_orig_cells', 'N/A')} cells x {stats.get('filt_trans_orig_transcripts', 'N/A')} transcripts"),
-        ('Filtered Transcript Matrix Size', f"{stats.get('filt_trans_final_cells', 'N/A')} cells x {stats.get('filt_trans_final_transcripts', 'N/A')} transcripts"),
+        ('Original Transcript Matrix Size', f"{stats.get('filt_trans_orig_transcripts', 'N/A')} transcripts x {stats.get('filt_trans_orig_cells', 'N/A')} cells"),
+        ('Filtered Transcript Matrix Size', f"{stats.get('filt_trans_final_transcripts', 'N/A')} transcripts x {stats.get('filt_trans_final_cells', 'N/A')} cells"),
         ('Transcript Matrix Reduction', f"{stats.get('filt_trans_reduction_pct', 'N/A')}%"),
-        ('Original Gene Matrix Size', f"{stats.get('filt_gene_orig_cells', 'N/A')} cells x {stats.get('filt_gene_orig_genes', 'N/A')} genes"),
-        ('Filtered Gene Matrix Size', f"{stats.get('filt_gene_final_cells', 'N/A')} cells x {stats.get('filt_gene_final_genes', 'N/A')} genes"),
+        ('Original Gene Matrix Size', f"{stats.get('filt_gene_orig_genes', 'N/A')} genes x {stats.get('filt_gene_orig_cells', 'N/A')} cells"),
+        ('Filtered Gene Matrix Size', f"{stats.get('filt_gene_final_genes', 'N/A')} genes x {stats.get('filt_gene_final_cells', 'N/A')} cells"),
         ('Gene Matrix Reduction', f"{stats.get('filt_gene_reduction_pct', 'N/A')}%")
     ]
     

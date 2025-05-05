@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
 Filter a transcript-level matrix to remove low-expressed transcripts.
+The input matrix should have transcripts as rows and cells as columns.
 
 Usage:
-    python3 filter_transcript_matrix.py -i transcript_matrix.tsv -o filtered_matrix.tsv -m 10 -c 3
+    python filter_transcript_matrix.py -i transcript_matrix.tsv -o filtered_matrix.tsv -m 10 -c 3
 
 Arguments:
-    -i, --input      Input transcript matrix file (cells as rows, transcripts as columns)
+    -i, --input      Input transcript matrix file (transcripts as rows, cells as columns)
     -o, --output     Output filtered matrix file
     -m, --min_umi    Minimum total UMI count across all cells (default: 10)
     -c, --min_cells  Minimum number of cells a transcript must be detected in (default: 3)
@@ -76,20 +77,27 @@ def main():
         # Read the transcript matrix
         matrix = pd.read_csv(args.input, sep='\t', index_col=0)
         
-        original_transcripts = matrix.shape[1]
+        # Check the matrix format and provide information
+        num_rows, num_cols = matrix.shape
+        print(f"Matrix dimensions: {num_rows} rows × {num_cols} columns")
+        print(f"Row index name: {matrix.index.name}")
+        
+        # Confirm matrix is in the correct format (transcripts as rows, cells as columns)
+        original_transcripts = num_rows
+        original_cells = num_cols
         original_nonzero = (matrix > 0).sum().sum()
         
-        print(f"Original matrix: {matrix.shape[0]} cells × {original_transcripts} transcripts")
+        print(f"Original matrix: {original_transcripts} transcripts × {original_cells} cells")
         print(f"Total non-zero entries: {original_nonzero}")
         
-        # Filter by minimum UMI count
-        umi_counts = matrix.sum(axis=0)
+        # Filter by minimum UMI count (sum across each row)
+        umi_counts = matrix.sum(axis=1)
         passing_umi = umi_counts[umi_counts >= args.min_umi]
         
         print(f"Transcripts with at least {args.min_umi} UMIs: {len(passing_umi)} / {original_transcripts}")
         
-        # Filter by minimum cell count
-        cell_counts = (matrix > 0).sum(axis=0)
+        # Filter by minimum cell count (non-zero values across each row)
+        cell_counts = (matrix > 0).sum(axis=1)
         passing_cells = cell_counts[cell_counts >= args.min_cells]
         
         print(f"Transcripts detected in at least {args.min_cells} cells: {len(passing_cells)} / {original_transcripts}")
@@ -126,14 +134,14 @@ def main():
             for code, count in sorted(class_code_counts.items()):
                 print(f"  Class '{code}': {count} transcripts")
         
-        # Filter the matrix
-        filtered_matrix = matrix.loc[:, list(passing_combined)]
+        # Filter the matrix to keep only the passing transcripts
+        filtered_matrix = matrix.loc[list(passing_combined), :]
         
-        # Remove empty cells
-        non_empty_cells = filtered_matrix.sum(axis=1) > 0
-        filtered_matrix = filtered_matrix.loc[non_empty_cells, :]
+        # Remove empty cells (columns with no counts)
+        non_empty_cells = filtered_matrix.sum(axis=0) > 0
+        filtered_matrix = filtered_matrix.loc[:, non_empty_cells]
         
-        print(f"\nFiltered matrix: {filtered_matrix.shape[0]} cells × {filtered_matrix.shape[1]} transcripts")
+        print(f"\nFiltered matrix: {filtered_matrix.shape[0]} transcripts × {filtered_matrix.shape[1]} cells")
         print(f"Total non-zero entries: {(filtered_matrix > 0).sum().sum()}")
         
         if filtered_matrix.shape[0] == 0 or filtered_matrix.shape[1] == 0:
@@ -145,8 +153,12 @@ def main():
         filtered_matrix.to_csv(args.output, sep='\t')
         
         # Calculate reduction statistics
-        reduction_pct = 100 * (1 - (filtered_matrix.shape[1] / original_transcripts))
+        reduction_pct = 100 * (1 - (filtered_matrix.shape[0] / original_transcripts))
         print(f"Reduced transcript count by {reduction_pct:.1f}%")
+        
+        cell_reduction_pct = 100 * (1 - (filtered_matrix.shape[1] / original_cells))
+        if cell_reduction_pct > 0:
+            print(f"Removed {cell_reduction_pct:.1f}% of cells (columns) that had no counts after filtering")
         
         print("Done!")
         
