@@ -1,12 +1,5 @@
-#!/bin/bash
-#SBATCH --partition=norm
-#SBATCH --nodes=1
-#SBATCH --ntasks=2
-#SBATCH --mem=4g
-#SBATCH --time=96:00:00
-#SBATCH --no-requeue
-
-source /mnt/ccrsf-ifx/Software/tools/Anaconda/3.11/etc/profile.d/conda.sh
-conda activate snakemake
-module load singularity
-snakemake --profile slurm --use-conda --use-singularity
+#!/usr/bin/env bash
+# Run Snakemake with an optional site-managed profile; no built-in cluster paths.
+set -euo pipefail
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+exec snakemake --snakefile "$here/Snakefile" "$@"

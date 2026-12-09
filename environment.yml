@@ -1,0 +1,24 @@
+name: sf-lr-sc-generic
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - python=3.11
+  - snakemake=7.32.4
+  - pulp<2.8
+  - pyyaml
+  - pandas<3
+  - numpy
+  - scipy
+  - matplotlib
+  - pysam
+  - cutadapt
+  - umi_tools
+  - flair
+  - minimap2
+  - samtools
+  - stringtie
+  - gffcompare
+  - subread
+  - multiqc

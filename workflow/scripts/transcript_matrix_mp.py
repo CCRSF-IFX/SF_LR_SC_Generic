@@ -125,21 +125,10 @@ def process_chunk(input_file, start_line, end_line, strategy='all'):
                         unique_umis[key] = set()
                     unique_umis[key].add(umi)
     
-    # Convert the tracking dictionary to final counts dict (no defaultdict)
-    cell_transcript_counts = {}  # Regular dict for pickle compatibility
-    
-    for (cell, transcript), umis in unique_umis.items():
-        if cell not in cell_transcript_counts:
-            cell_transcript_counts[cell] = {}
-        cell_transcript_counts[cell][transcript] = len(umis)
-    
-    # Clean up to save memory before serialization
-    del unique_umis
-    
     # Save results to a temporary file to avoid memory issues with multiprocessing
     with tempfile.NamedTemporaryFile(delete=False, mode='wb', suffix='.pkl') as f:
         temp_filename = f.name
-        pickle.dump((cells_set, transcripts_set, cell_transcript_counts), f)
+        pickle.dump((cells_set, transcripts_set, unique_umis), f)
     
     elapsed = time.time() - start_time
     print(f"Process {os.getpid()}: finished in {elapsed:.2f} seconds. Results in {temp_filename}")
@@ -149,8 +138,7 @@ def merge_chunk_results(temp_filenames):
     """Merge results from temporary files."""
     all_cells = set()
     all_transcripts = set()
-    # Use regular dict instead of defaultdict for pickle compatibility
-    merged_counts = {}
+    merged_umis = defaultdict(set)
     
     print(f"Merging {len(temp_filenames)} result files...")
     
@@ -162,16 +150,10 @@ def merge_chunk_results(temp_filenames):
         all_cells.update(cells)
         all_transcripts.update(transcripts)
         
-        for cell, transcript_dict in counts.items():
-            if cell not in merged_counts:
-                merged_counts[cell] = {}
-                
-            for transcript, count in transcript_dict.items():
-                if transcript in merged_counts[cell]:
-                    merged_counts[cell][transcript] += count
-                else:
-                    merged_counts[cell][transcript] = count
-        
+        # A molecule can occur in several chunks. Union UMIs before counting.
+        for key, umis in counts.items():
+            merged_umis[key].update(umis)
+
         # Delete the temporary file after reading
         try:
             os.unlink(filename)
@@ -179,6 +161,9 @@ def merge_chunk_results(temp_filenames):
         except:
             print(f"Warning: Could not remove temp file: {filename}")
     
+    merged_counts = defaultdict(dict)
+    for (cell, transcript), umis in merged_umis.items():
+        merged_counts[cell][transcript] = len(umis)
     return all_cells, all_transcripts, merged_counts
 
 def main():
@@ -229,18 +214,18 @@ def main():
     print("Creating transcript-by-cell count matrix...")
     # First create a transcript-oriented dictionary
     transcript_cell_counts = {}
-    for transcript in all_transcripts:
+    for transcript in sorted(all_transcripts):
         transcript_cell_counts[transcript] = {}
-        for cell in all_cells:
+        for cell in sorted(all_cells):
             # Get the count from the cell-transcript dictionary
             cell_data = transcript_counts.get(cell, {})
             transcript_cell_counts[transcript][cell] = cell_data.get(transcript, 0)
     
     # Create DataFrame with transcripts as rows, cells as columns
     matrix_data = []
-    for transcript in all_transcripts:
+    for transcript in sorted(all_transcripts):
         row = {'transcript_id': transcript}
-        for cell in all_cells:
+        for cell in sorted(all_cells):
             row[cell] = transcript_cell_counts[transcript][cell]
         matrix_data.append(row)
     

@@ -1,51 +1,16 @@
-raw_data_dir: "/mnt/ccrsf-static/nanopore/RobertKreitman_CS036272_ONT-6SCell_082324/Analysis1/RobertKreitman_CS036272_ONT-6SCell_082324"
-single_cell_kit: "10X_3prime" 
-ref_genome: "/mnt/ccrsf-ifx/RefGenomes/hg38_SEQC/hg38.fa"
-ref_gtf: "/mnt/ccrsf-ifx/RefGenomes/hg38/GTF/gencode.v44.annotation.gtf"
-min_expressing_cells: 6  # Minimum number of cells expressing a transcript
-min_transcript_counts: 20  # Minimum count threshold for a transcript
-sequencer: "pacbio" # Define error rate for cutadapt to find adapters
-set_cell_number: # Set the cell number for umi_tools, or let umi_tools to decide
-# Paths to tools/scripts
-process_reads_script: "/mnt/ccrsf-ifx/Software/scripts/bin/currentsnake/nanopore/new_pipes/scripts/process_read_fastq_para.py"
-filter_whitelist_script: "/mnt/ccrsf-ifx/Software/scripts/bin/currentsnake/nanopore/new_pipes/scripts/filter_whitelist.py"
-transcript_matrix_script: "/mnt/ccrsf-ifx/Software/scripts/bin/currentsnake/nanopore/new_pipes/scripts/transcript_matrix_mp.py"
-filter_transcripts_script: "/mnt/ccrsf-ifx/Software/scripts/bin/currentsnake/nanopore/new_pipes/scripts/filter_transcripts.py"
-stringtie_path: "/mnt/ccrsf-ifx/Software/tools/stringtie/v300/stringtie/stringtie"
-gffcompare_path: "/mnt/ccrsf-ifx/Software/tools/gffcompare/v0.12.6/gffcompare-0.12.6.Linux_x86_64/gffcompare"
-
-tsv2mtx_script: "/mnt/ccrsf-ifx/Software/scripts/bin/currentsnake/nanopore/new_pipes/scripts/tsv2mtx.py"
-create_tx2gene_script: "/mnt/ccrsf-ifx/Software/scripts/bin/currentsnake/nanopore/new_pipes/scripts/create_tx2gene.py"
-tx2gene_matrix_script: "/mnt/ccrsf-ifx/Software/scripts/bin/currentsnake/nanopore/new_pipes/scripts/tx2gene_matrix.py"
-
-saturation_script: "/mnt/ccrsf-ifx/Software/scripts/bin/currentsnake/nanopore/new_pipes/scripts/calculate_saturation.py"
-saturation_fractions: "0.01,0.02,0.03,0.04,0.05,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0"
-saturation_max_reads: 5000000
-#Genome reference
-genomes:
-  hg38:
-    ref: "/mnt/ccrsf-ifx/RefGenomes/hg38_SEQC/hg38.fa"
-    gtf: "/mnt/ccrsf-ifx/RefGenomes/hg38/GTF/gencode.v44.annotation.gtf"
-    cagepeak: "/mnt/ccrsf-ifx/Software/tools/SQANTI3/hg38.cage_peak_phase1and2combined_coord.bed"
-    polya: "/mnt/ccrsf-ifx/Software/tools/SQANTI3/example/polyA.list"
-    ref_dir: "/mnt/ccrsf-ifx/RefGenomes/10X_REF/refdata-cellranger-4.0.0/refdata-gex-GRCh38-2020-A"
-  macaca:
-    ref: "/mnt/ccrsf-ifx/RefGenomes/MacacaMulatta_RhesusMonkey_v8/fasta/Macaca_mulatta.Mmul_8.0.1.dna.toplevel.fa"  
-    gtf: "/mnt/ccrsf-ifx/RefGenomes/MacacaMulatta_RhesusMonkey_v8/Macaca_mulatta.Mmul_8.0.1.95.chr.gtf"
-  chicken:
-    ref: "/mnt/ccrsf-ifx/RefGenomes/Chicken_Genome/GRCg6a/DNA_index/Gallus_gallus.GRCg6a.dna.toplevel.fa"  
-    gtf: "/mnt/ccrsf-ifx/RefGenomes/Chicken_Genome/GRCg6a/GTF/Gallus_gallus.GRCg6a.106.gtf"
-
-#Cluster assign
-large:
-  mem: 400000
-  time: "96:00:00"
-  partition: "norm"
-medium:
-  mem: 128000
-  time: "96:00:00"
-  partition: "norm"
-small:
-  mem: 32000
-  time: "96:00:00"
-  partition: "norm"
+# Copy this file outside the checkout and set these paths before running.
+# Paths here (including paths inside the kit YAML) are relative to --directory.
+samples:
+  example: /absolute/path/to/reads.fastq.gz
+sequencer: ont  # ont or pacbio
+ref_genome: /absolute/path/to/reference.fa
+ref_gtf: /absolute/path/to/annotation.gtf
+single_cell_kit: your_kit
+kit_config: /absolute/path/to/singlecell_kits.yaml
+min_expressing_cells: 6
+min_transcript_counts: 20
+min_gene_counts: 10
+set_cell_number: null
+# Optional command overrides; names below resolve via PATH by default.
+stringtie_path: stringtie
+gffcompare_path: gffcompare

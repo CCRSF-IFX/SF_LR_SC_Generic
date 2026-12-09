@@ -1,104 +1,84 @@
-# Snakemake workflow: Long_Read_SC_Generic_Pipe
+# Long-read single-cell RNA workflow
 
-[![Snakemake](https://img.shields.io/badge/snakemake-≥5.7.0-brightgreen.svg)](https://snakemake.bitbucket.io)
-[![Build Status](https://travis-ci.org/snakemake-workflows/SF_LR_SC_Generic.svg?branch=master)](https://travis-ci.org/snakemake-workflows/SF_LR_SC_Generic)
+Snakemake workflow for demultiplexed, basecalled long-read single-cell RNA
+FASTQs from Oxford Nanopore and PacBio. It identifies linked adapters, calls
+and extracts cell barcodes and UMIs, aligns reads with FLAIR, deduplicates reads,
+builds and compares transcript models (StringTie and gffcompare), and uses
+featureCounts assignments to generate per-cell transcript and gene count
+matrices. This is not a basecaller or a sample demultiplexer.
 
-This is the template for a new Snakemake workflow. Replace this text with a comprehensive description covering the purpose and domain.
-Insert your code into the respective folders, i.e. `scripts`, `rules`, and `envs`. Define the entry point of the workflow in the `Snakefile` and the main configuration in the `config.yaml` file.
+## Setup
 
-## Authors
+Use an isolated Linux environment. The included Conda environment lists the
+dependencies for a full run; the release smoke test below can be run with only
+Snakemake, pandas, PyYAML and SciPy. A full solve and platform-specific run are
+still required before treating a release candidate as validated.
 
-* Jack Chen (@jackchenx3)
+```bash
+conda env create -f environment.yml
+conda activate sf-lr-sc-generic
+```
 
-## Usage
+Inputs:
 
-If you use this workflow in a paper, don't forget to give credits to the authors by citing the URL of this (original) repository and, if available, its DOI (see above).
+1. One basecalled FASTQ (.fastq or .fastq.gz) per sample. If a sample spans
+   sequencing runs, combine only the confirmed same-sample reads upstream.
+2. A genomic reference FASTA and matching GTF annotation.
+3. A kit YAML for the actual library read structure. It has one top-level key
+   per kit; each key has a `read_structure` list with entries for `adapter1`
+   and `adapter2` (each with a `sequence`), and `cell_barcode` and `umi`
+   (each with an integer `length`). The `cell_barcode` entry may specify
+   `reference_file` with the user-supplied barcode whitelist. Do not use the
+   synthetic test's adapter settings for real libraries.
 
-### Step 1: Obtain a copy of this workflow
+Copy `config/config.yaml` into a separate work directory and edit its paths,
+sample mapping, kit name, sequencer (`ont` or `pacbio`) and thresholds. Paths in
+the YAML files are interpreted relative to the workflow working directory unless
+absolute. The workflow does not fetch or distribute genome, adapter, or whitelist
+assets; supply the appropriate, approved inputs. Put the external bioinformatics
+commands on PATH; `stringtie_path` and `gffcompare_path` can override their
+executable paths. No site-specific module load or environment activation is run
+within individual rules.
 
-1. Create a new github repository using this workflow [as a template](https://help.github.com/en/articles/creating-a-repository-from-a-template).
-2. [Clone](https://help.github.com/en/articles/cloning-a-repository) the newly created repository to your local system, into the place where you want to perform the data analysis.
+## Run
 
-### Step 2: Configure workflow
+From the checkout, with a populated work directory:
 
-Configure the workflow according to your needs via editing the files in the `config/` folder. Adjust `config.yaml` to configure the workflow execution, and `samples.tsv` to specify your sample setup.
+```bash
+workflow/submit.sh --directory /path/to/work --configfile /path/to/work/config.yaml --cores 4 --dry-run
+workflow/submit.sh --directory /path/to/work --configfile /path/to/work/config.yaml --cores 4
+```
 
-### Step 3: Install Snakemake
+Use a local Slurm profile if running on a cluster (pass `--profile` and its
+path). Review resource requests and map partition labels and limits to your
+site. Rule resource hints reflect large datasets and do not provision hardware
+in local execution. Do not run large workloads on a login node.
 
-Install Snakemake using [conda](https://conda.io/projects/conda/en/latest/user-guide/install/index.html):
+Within each `Sample_<id>/`, the workflow produces raw and filtered TSV count
+matrices and Matrix Market bundles (`matrix.mtx`, `features.tsv`, and
+`barcodes.tsv`) for transcript and gene levels. Matrix Market rows are features
+and columns are cells. Outputs also include saturation plots, a MultiQC HTML
+report, and sample read-flow summaries. An optional transcript-to-gene
+aggregation rule is available as a separate target; the default gene matrix uses
+gene assignments directly. Multiprocessing deduplicates each (cell, feature,
+UMI) across chunks before counting; very large inputs can require substantial
+memory during this merge.
 
-    conda create -c bioconda -c conda-forge -n snakemake snakemake
+## Smoke test
 
-For installation details, see the [instructions in the Snakemake documentation](https://snakemake.readthedocs.io/en/stable/getting_started/installation.html).
+```bash
+python tests/smoke.py
+```
 
-### Step 4: Execute workflow
+This generates all fixtures locally, checks the full dry-run graph, and runs the
+six real count, filter, and Matrix Market rules on synthetic featureCounts
+assignments. It checks non-square matrix orientation and a duplicate UMI that
+falls in different worker chunks. It does not exercise third-party tools,
+confirm the library read structure for any real kit, or validate end-to-end
+quantification. For a full release, supply an approved test library for each
+claimed platform and compare counts, barcode retention and report outputs
+against a reviewed baseline. Compare peak memory (RSS) as well: merging UMIs
+across chunks retains UMI identifiers until counting, so legacy execution
+memory estimates do not establish release-scale performance.
 
-Activate the conda environment:
-
-    conda activate snakemake
-
-Test your configuration by performing a dry-run via
-
-    snakemake --use-conda -n
-
-Execute the workflow locally via
-
-    snakemake --use-conda --cores $N
-
-using `$N` cores or run it in a cluster environment via
-
-    snakemake --use-conda --cluster qsub --jobs 100
-
-or
-
-    snakemake --use-conda --drmaa --jobs 100
-
-If you not only want to fix the software stack but also the underlying OS, use
-
-    snakemake --use-conda --use-singularity
-
-in combination with any of the modes above.
-See the [Snakemake documentation](https://snakemake.readthedocs.io/en/stable/executable.html) for further details.
-
-### Step 5: Investigate results
-
-After successful execution, you can create a self-contained interactive HTML report with all results via:
-
-    snakemake --report report.html
-
-This report can, e.g., be forwarded to your collaborators.
-An example (using some trivial test data) can be seen [here](https://cdn.rawgit.com/snakemake-workflows/rna-seq-kallisto-sleuth/master/.test/report.html).
-
-### Step 6: Commit changes
-
-Whenever you change something, don't forget to commit the changes back to your github copy of the repository:
-
-    git commit -a
-    git push
-
-### Step 7: Obtain updates from upstream
-
-Whenever you want to synchronize your workflow copy with new developments from upstream, do the following.
-
-1. Once, register the upstream repository in your local copy: `git remote add -f upstream git@github.com:snakemake-workflows/SF_LR_SC_Generic.git` or `git remote add -f upstream https://github.com/snakemake-workflows/SF_LR_SC_Generic.git` if you do not have setup ssh keys.
-2. Update the upstream version: `git fetch upstream`.
-3. Create a diff with the current version: `git diff HEAD upstream/master workflow > upstream-changes.diff`.
-4. Investigate the changes: `vim upstream-changes.diff`.
-5. Apply the modified diff via: `git apply upstream-changes.diff`.
-6. Carefully check whether you need to update the config files: `git diff HEAD upstream/master config`. If so, do it manually, and only where necessary, since you would otherwise likely overwrite your settings and samples.
-
-
-### Step 8: Contribute back
-
-In case you have also changed or added steps, please consider contributing them back to the original repository:
-
-1. [Fork](https://help.github.com/en/articles/fork-a-repo) the original repo to a personal or lab account.
-2. [Clone](https://help.github.com/en/articles/cloning-a-repository) the fork to your local system, to a different place than where you ran your analysis.
-3. Copy the modified files from your analysis to the clone of your fork, e.g., `cp -r workflow path/to/fork`. Make sure to **not** accidentally copy config file contents or sample sheets. Instead, manually update the example config files if necessary.
-4. Commit and push your changes to your fork.
-5. Create a [pull request](https://help.github.com/en/articles/creating-a-pull-request) against the original repository.
-
-## Testing
-
-Test cases are in the subfolder `.test`. They are automatically executed via continuous integration with [Github Actions](https://github.com/features/actions).
-
+See [LICENSE](LICENSE) for the existing license and attribution.

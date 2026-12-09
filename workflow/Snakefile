@@ -1,60 +1,70 @@
 import os
+import re
+import sys
+from pathlib import Path
+
 import yaml
-import pandas as pd
-import configure
-from snakemake.utils import validate
+from snakemake.exceptions import WorkflowError
 
-# Configuration files
-configfile: "config.yaml"
+SCRIPT_DIR = Path(workflow.basedir) / "scripts"
+PYTHON = sys.executable
 
-rawdata = configure.rawdata
-analysis_folder = configure.analysis
-ref = configure.reference
-conf = configure.dna_rna
-project_name = configure.project_name
-oneup = os.path.dirname(analysis_folder)
-archive = configure.archive
-kitname = configure.kit_name
-bc = configure.barcode
-copydir = "/mnt/ccrsf-ifx/Report_archive/report_archive_ont/2024"
-pyscript = "script" 
+def bundled_script(config_key, filename):
+    return config.get(config_key) or str(SCRIPT_DIR / filename)
 
-# Get list of samples from fastq files or from sample sheet
-SAMPLES = [
-    csv.split(".library.csv")[0]
-    for csv in os.listdir(analysis_folder)
-    if csv.endswith(".library.csv")
-]
+def required(config_key):
+    value = config.get(config_key)
+    if not isinstance(value, str) or not value.strip():
+        raise WorkflowError(f"Set '{config_key}' in the workflow config supplied with --configfile.")
+    return value
 
-with open("config.yaml", "r") as config_file:
-    config = yaml.safe_load(config_file)
+SAMPLES = config.get("samples")
+if not isinstance(SAMPLES, dict) or not SAMPLES:
+    raise WorkflowError("Set samples to a nonempty mapping of sample IDs to FASTQ paths.")
+for sample, fastq in SAMPLES.items():
+    if not isinstance(sample, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", sample):
+        raise WorkflowError("Sample IDs must start with a letter or number and contain only letters, numbers, dot, underscore, or hyphen.")
+    if not isinstance(fastq, str) or not fastq.strip():
+        raise WorkflowError(f"Set a FASTQ path for sample '{sample}'.")
 
-# Load single-cell kit information
-with open("singlecell_kits.yaml", "r") as kit_file:
-    kit_configs = yaml.safe_load(kit_file)
+wildcard_constraints:
+    sample = "|".join(re.escape(sample) for sample in SAMPLES)
 
-# For debugging
-print(f"Detected samples: {SAMPLES}")
+def read_structure():
+    try:
+        with open(required("kit_config")) as handle:
+            kit = yaml.safe_load(handle)[required("single_cell_kit")]
+        components = {item["component"]: item for item in kit["read_structure"]}
+        for key in ("adapter1", "adapter2"):
+            if not re.fullmatch(r"[ACGTRYSWKMBDHVN]+", components[key]["sequence"], re.I):
+                raise ValueError(f"{key} must contain IUPAC DNA bases")
+        for key in ("cell_barcode", "umi"):
+            length = components[key]["length"]
+            if type(length) is not int or length <= 0:
+                raise ValueError(f"{key} length must be a positive integer")
+        return components
+    except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as exc:
+        raise WorkflowError(f"Invalid selected kit in kit_config: {exc}") from exc
 
-# Get kit information from config
-selected_kit = config.get("single_cell_kit", "10X_3prime")
-kit_info = kit_configs[selected_kit]
+def barcode_pattern(wildcards):
+    structure = read_structure()
+    cell = structure["cell_barcode"]["length"]
+    umi = structure["umi"]["length"]
+    return "(?P<cell_1>.{%d})(?P<umi_1>.{%d})" % (cell, umi)
 
-# Extract adapter sequences from the kit config
-adapter1 = next((component["sequence"] for component in kit_info["read_structure"] 
-                if component["component"] == "adapter1"), None)
-adapter2 = next((component["sequence"] for component in kit_info["read_structure"] 
-                if component["component"] == "adapter2"), None)
+def adapter_pair(wildcards):
+    structure = read_structure()
+    return structure["adapter1"]["sequence"] + "..." + structure["adapter2"]["sequence"]
 
-# Extract barcode and UMI lengths
-barcode_length = next((component["length"] for component in kit_info["read_structure"] 
-                      if component["component"] == "cell_barcode"), None)
-umi_length = next((component["length"] for component in kit_info["read_structure"] 
-                  if component["component"] == "umi"), None)
+def whitelist_inputs(wildcards):
+    reference = read_structure()["cell_barcode"].get("reference_file")
+    return [reference] if reference else []
 
-# Check if whitelist reference exists in the kit config
-whitelist_ref = next((component.get("reference_file") for component in kit_info.get("read_structure", []) 
-                   if component.get("component") == "cell_barcode" and "reference_file" in component), None)
+def cutadapt_error(wildcards):
+    platform = str(config.get("sequencer", "ont")).lower()
+    if platform not in {"ont", "pacbio"}:
+        raise WorkflowError("sequencer must be ont or pacbio")
+    return "-e 0.3" if platform == "ont" else "-e 0.2"
 
 
 # Define final output for the pipeline
@@ -65,18 +75,18 @@ rule all:
         # Gene-level matrices
         expand("Sample_{sample}/gene_matrix.tsv", sample=SAMPLES),
         expand("Sample_{sample}/saturation_curves.png", sample=SAMPLES),
-        "multiqc_report.html", "sample_logs.csv"
+        "multiqc_report.html", "sample_logs.csv", "sample_logs_read_flow.csv"
 
 # Rule 1: Run cutadapt to identify primers and create info file
 rule cutadapt_identify:
     input:
-        fastq = "Sample_{sample}/{sample}.fastq.gz"
-        #fastq = lambda wildcards: os.path.join(config["raw_data_dir"], f"Sample_{wildcards.sample}", f"{wildcards.sample}.fastq.gz")
+        fastq = lambda wildcards: SAMPLES[wildcards.sample],
+        kit = lambda wildcards: required("kit_config")
     output:
         info = "Sample_{sample}/cutadapt_linked.txt"
     params:
-        adapter_string = f"{adapter1}...{adapter2}",
-        error_rate = lambda wildcards: "-e 0.3" if config.get("sequencer", "ont").lower() == "ont" else "-e 0.2"
+        adapter_string = adapter_pair,
+        error_rate = cutadapt_error
     log:
         "Sample_{sample}/cutadapt_identify.log"
     threads: 36
@@ -86,11 +96,10 @@ rule cutadapt_identify:
         partition = "norm"
     shell:
         """
-        source /mnt/ccrsf-ifx/Software/tools/Anaconda/3.11/etc/profile.d/conda.sh
-        conda activate cutadapt
-        cutadapt -a {params.adapter_string} -j {threads} {params.error_rate} --no-trim \
-            -o /dev/null {input.fastq} --revcomp --info-file {output.info} \
-            > {log} 2>&1
+
+        cutadapt -a {params.adapter_string:q} -j {threads} {params.error_rate} --no-trim \
+            -o /dev/null {input.fastq:q} --revcomp --info-file {output.info:q} \
+            > {log:q} 2>&1
         """
 
 # Rule 2: Process cutadapt results to extract reads with primers
@@ -104,7 +113,7 @@ rule process_reads:
         no_primer = "Sample_{sample}/no_primer_reads.txt",
         info_tsv = "Sample_{sample}/adapter_info.tsv"
     params:
-        script = config.get("process_reads_script", "script/process_read_fastq_para.py"),
+        script = bundled_script("process_reads_script", "process_read_fastq_para.py"),
         platform = config.get("sequencer", "ont").lower()
     log:
         "Sample_{sample}/process_reads.log"
@@ -115,18 +124,18 @@ rule process_reads:
         partition = "norm"
     shell:
         """
-        python {params.script} \
-            --input {input.info} \
-            --output {output.txtout} \
-            --threads 36 \
+        {PYTHON:q} {params.script:q} \
+            --input {input.info:q} \
+            --output {output.txtout:q} \
+            --threads {threads} \
             --chunk_size 750000 \
             --buffer_size 8388608 \
-            --out_fastq {output.fastq} \
-            --single_primer_output {output.single_primer} \
-            --no_primer_output {output.no_primer} \
-            --info_tsv {output.info_tsv} \
-            --platform {params.platform} \
-            > {log} 2>&1
+            --out_fastq {output.fastq:q} \
+            --single_primer_output {output.single_primer:q} \
+            --no_primer_output {output.no_primer:q} \
+            --info_tsv {output.info_tsv:q} \
+            --platform {params.platform:q} \
+            > {log:q} 2>&1
         """
 
 # Rule 3: Generate whitelist of cell barcodes
@@ -136,7 +145,7 @@ rule generate_whitelist:
     output:
         whitelist_raw = "Sample_{sample}/whitelist_raw.txt"
     params:
-        bc_pattern = lambda wildcards: f"(?P<cell_1>.{{{barcode_length}}})(?P<umi_1>.{{{umi_length}}})",
+        bc_pattern = barcode_pattern,
         plot_prefix = "Sample_{sample}/whitelist",
         set_cell_number = lambda wildcards: f"--set-cell-number {config.get('set_cell_number')}" if config.get('set_cell_number') else ""
     log:
@@ -148,26 +157,25 @@ rule generate_whitelist:
         partition = "norm"
     shell:
         """
-        source /mnt/ccrsf-ifx/Software/tools/Anaconda/3.11/etc/profile.d/conda.sh
-        conda activate umi-tools
+
         umi_tools whitelist \
-            --stdin {input.fastq} \
+            --stdin {input.fastq:q} \
             --bc-pattern='{params.bc_pattern}' \
             --extract-method=regex \
-            --plot-prefix {params.plot_prefix} \
+            --plot-prefix {params.plot_prefix:q} \
             {params.set_cell_number} \
-            --log2stderr > {output.whitelist_raw} 2> {log}
+            --log2stderr > {output.whitelist_raw:q} 2> {log:q}
         """
 
 # Rule 4: Filter whitelist against reference (if available)
 rule filter_whitelist:
     input:
-        whitelist_raw = "Sample_{sample}/whitelist_raw.txt"
+        whitelist_raw = "Sample_{sample}/whitelist_raw.txt",
+        ref_whitelist = whitelist_inputs
     output:
         whitelist = "Sample_{sample}/whitelist.txt"
     params:
-        ref_whitelist = lambda wildcards: whitelist_ref if whitelist_ref else None,
-        filter_script = config.get("filter_whitelist_script", "/path/to/filter_whitelist.py")
+        filter_script = bundled_script("filter_whitelist_script", "filter_whitelist.py")
     log:
         "Sample_{sample}/filter_whitelist.log"
     threads: 1
@@ -176,18 +184,18 @@ rule filter_whitelist:
         time = "1:00:00",
         partition = "norm"
     run:
-        if params.ref_whitelist:
+        if input.ref_whitelist:
             shell(
                 """
-                python {params.filter_script} \
-                    --input {input.whitelist_raw} \
-                    --reference {params.ref_whitelist} \
-                    --output {output.whitelist} \
-                    > {log} 2>&1
+                {PYTHON:q} {params.filter_script:q} \
+                    --input {input.whitelist_raw:q} \
+                    --reference {input.ref_whitelist:q} \
+                    --output {output.whitelist:q} \
+                    > {log:q} 2>&1
                 """
             )
         else:
-            shell("cp {input.whitelist_raw} {output.whitelist}")
+            shell("cp {input.whitelist_raw:q} {output.whitelist:q}")
 
 # Rule 5: Extract cell barcodes and UMIs using whitelist
 rule extract_barcodes:
@@ -197,7 +205,7 @@ rule extract_barcodes:
     output:
         tagged_fastq = "Sample_{sample}/flnc_tagged.fastq"
     params:
-        bc_pattern = lambda wildcards: f"(?P<cell_1>.{{{barcode_length}}})(?P<umi_1>.{{{umi_length}}})"
+        bc_pattern = barcode_pattern
     log:
         "Sample_{sample}/extract_barcodes.log"
     threads: 8
@@ -207,27 +215,26 @@ rule extract_barcodes:
         partition = "norm"
     shell:
         """
-        source /mnt/ccrsf-ifx/Software/tools/Anaconda/3.11/etc/profile.d/conda.sh
-        conda activate umi-tools
+
         umi_tools extract \
-            --stdin {input.fastq} \
+            --stdin {input.fastq:q} \
             --bc-pattern='{params.bc_pattern}' \
             --extract-method=regex \
-            --stdout {output.tagged_fastq} \
-            --whitelist={input.whitelist} \
-            > {log} 2>&1
+            --stdout {output.tagged_fastq:q} \
+            --whitelist={input.whitelist:q} \
+            > {log:q} 2>&1
         """
 
 # Rule 6: Align reads to reference genome using FLAIR
 rule flair_align:
     input:
-        fastq = "Sample_{sample}/flnc_tagged.fastq"
+        fastq = "Sample_{sample}/flnc_tagged.fastq",
+        ref_genome = lambda wildcards: required("ref_genome")
     output:
         bam = "Sample_{sample}/flnc_tagged.bam",
         bed = "Sample_{sample}/flnc_tagged.bed"
     params:
-        prefix = "Sample_{sample}/flnc_tagged",
-        ref_genome = config.get("ref_genome", "/mnt/ccrsf-ifx/RefGenomes/hg38_SEQC/hg38.fa")
+        prefix = "Sample_{sample}/flnc_tagged"
     log:
         "Sample_{sample}/flair_align.log"
     threads: 36
@@ -237,13 +244,12 @@ rule flair_align:
         partition = "norm"
     shell:
         """
-        source /mnt/ccrsf-ifx/Software/tools/Anaconda/3.11/etc/profile.d/conda.sh
-        conda activate flair
+
         flair align -t {threads} \
-            -o {params.prefix} \
-            -r {input.fastq} \
-            -g {params.ref_genome} \
-            > {log} 2>&1
+            -o {params.prefix:q} \
+            -r {input.fastq:q} \
+            -g {input.ref_genome:q} \
+            > {log:q} 2>&1
         """
 
 # Rule 7: Deduplicate reads with UMI-tools
@@ -261,17 +267,18 @@ rule umi_dedup:
         partition = "norm"
     shell:
         """
-        source ~/py311/bin/activate
-        python script/dedup_bam.py \
-            --input {input.bam} \
-            --output {output.deduped_bam} \
-            > {log} 2>&1
+
+        {PYTHON:q} {SCRIPT_DIR:q}/dedup_bam.py \
+            --input {input.bam:q} \
+            --output {output.deduped_bam:q} \
+            > {log:q} 2>&1
         """
 
 # Rule: Calculate saturation curves from deduplicated BAM files
 rule saturation_analysis:
     input:
-        bam = "Sample_{sample}/deduped.bam"
+        bam = "Sample_{sample}/deduped.bam",
+        ref_gtf = lambda wildcards: required("ref_gtf")
     output:
         tsv = "Sample_{sample}/saturation.tsv",
         plot_png = "Sample_{sample}/saturation_curves.png",
@@ -279,8 +286,7 @@ rule saturation_analysis:
     params:
         output_prefix = "Sample_{sample}/saturation",
         sample_name = lambda wildcards: wildcards.sample,
-        saturation_script = config.get("saturation_script", "script/calculate_saturation.py"),
-        gtf = config.get("ref_gtf", "/mnt/ccrsf-ifx/RefGenomes/hg38/GTF/gencode.v44.annotation.gtf"),
+        saturation_script = bundled_script("saturation_script", "calculate_saturation.py"),
         fractions = config.get("saturation_fractions", "0.01,0.02,0.03,0.04,0.05,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0"),
         max_reads = config.get("saturation_max_reads", 5000000)
     log:
@@ -293,15 +299,15 @@ rule saturation_analysis:
         partition = "norm"
     shell:
         """
-        source ~/py311/bin/activate
-        python {params.saturation_script} \
-            --bam {input.bam} \
-            --gtf {params.gtf} \
-            --output_prefix {params.output_prefix} \
-            --sample {params.sample_name} \
+
+        {PYTHON:q} {params.saturation_script:q} \
+            --bam {input.bam:q} \
+            --gtf {input.ref_gtf:q} \
+            --output_prefix {params.output_prefix:q} \
+            --sample {params.sample_name:q} \
             --fractions "{params.fractions}" \
             --max_reads {params.max_reads} \
-            > {log} 2>&1
+            > {log:q} 2>&1
         """
 
 rule create_dedup_links:
@@ -319,19 +325,19 @@ rule create_dedup_links:
         dbam = lambda wildcards: os.path.abspath(f"Sample_{wildcards.sample}/deduped.bam")
     shell:
         """
-        ln -sf {params.dbam} {output.transcript_bam}
-        ln -sf {params.dbam} {output.gene_bam}
+        ln -sf {params.dbam:q} {output.transcript_bam:q}
+        ln -sf {params.dbam:q} {output.gene_bam:q}
         """
         
 # Rule 8: Generate GTF file using Stringtie
 rule stringtie:
     input:
-        bam = "Sample_{sample}/deduped.bam"
+        bam = "Sample_{sample}/deduped.bam",
+        ref_gtf = lambda wildcards: required("ref_gtf")
     output:
         gtf = "Sample_{sample}/stringtie.gtf"
     params:
-        ref_gtf = config.get("ref_gtf", "/mnt/ccrsf-ifx/RefGenomes/hg38/GTF/gencode.v44.annotation.gtf"),
-        stringtie_path = config.get("stringtie_path", "/mnt/ccrsf-ifx/Software/tools/stringtie/v300/stringtie/stringtie")
+        stringtie_path = config.get("stringtie_path", "stringtie")
     log:
         "Sample_{sample}/stringtie.log"
     threads: 16
@@ -341,24 +347,24 @@ rule stringtie:
         partition = "norm"
     shell:
         """
-        {params.stringtie_path} -v \
-            -G {params.ref_gtf} \
-            -o {output.gtf} \
-            {input.bam} \
-            > {log} 2>&1
+        {params.stringtie_path:q} -v \
+            -G {input.ref_gtf:q} \
+            -o {output.gtf:q} \
+            {input.bam:q} \
+            > {log:q} 2>&1
         """
 
 # Rule 9: Compare GTF to reference using gffcompare
 rule gffcompare:
     input:
-        gtfs = expand("Sample_{sample}/stringtie.gtf", sample=SAMPLES)
+        gtfs = expand("Sample_{sample}/stringtie.gtf", sample=SAMPLES),
+        ref_gtf = lambda wildcards: required("ref_gtf")
     output:
         merged_gtf = "merged.combined.gtf",
         tracking = "merged.tracking"
     params:
         prefix = "merged",
-        ref_gtf = config.get("ref_gtf", "/mnt/ccrsf-ifx/RefGenomes/hg38/GTF/gencode.v44.annotation.gtf"),
-        gffcompare_path = config.get("gffcompare_path", "/mnt/ccrsf-ifx/Software/tools/gffcompare/v0.12.6/gffcompare-0.12.6.Linux_x86_64/gffcompare")
+        gffcompare_path = config.get("gffcompare_path", "gffcompare")
     log:
         "gffcompare.log"
     threads: 16
@@ -368,11 +374,11 @@ rule gffcompare:
         partition = "norm"
     shell:
         """
-        {params.gffcompare_path} \
-            -r {params.ref_gtf} \
-            -o {params.prefix} \
-            {input.gtfs} \
-            > {log} 2>&1
+        {params.gffcompare_path:q} \
+            -r {input.ref_gtf:q} \
+            -o {params.prefix:q} \
+            {input.gtfs:q} \
+            > {log:q} 2>&1
         """
 
 # Rule 10: Count transcripts with featureCounts
@@ -392,18 +398,18 @@ rule transcript_counts:
         partition = "norm"
     shell:
         """
-        module load subread
+
         featureCounts \
-            -a {input.gtf} \
-            -o {output.counts} \
+            -a {input.gtf:q} \
+            -o {output.counts:q} \
             -R CORE \
             -t exon \
             -g transcript_id \
             -M \
             --primary \
-            -O {input.transcript_bam} \
+            -O {input.transcript_bam:q} \
             -T {threads} \
-            > {log} 2>&1
+            > {log:q} 2>&1
         """
 
 # Rule 10b: Count genes with featureCounts
@@ -423,18 +429,18 @@ rule gene_counts:
         partition = "norm"
     shell:
         """
-        module load subread
+
         featureCounts \
-            -a {input.gtf} \
-            -o {output.counts} \
+            -a {input.gtf:q} \
+            -o {output.counts:q} \
             -R CORE \
             -t exon \
             -g gene_id \
             -M \
             --primary \
-            -O {input.gene_bam} \
+            -O {input.gene_bam:q} \
             -T {threads} \
-            > {log} 2>&1
+            > {log:q} 2>&1
         """
 
 # Rule 11a.1: Generate initial transcript matrix from feature counts
@@ -444,7 +450,7 @@ rule generate_transcript_matrix:
     output:
         matrix = "Sample_{sample}/transcript_matrix.tsv"
     params:
-        matrix_script = config.get("transcript_matrix_script", "script/transcript_matrix_mp.py")
+        matrix_script = bundled_script("transcript_matrix_script", "transcript_matrix_mp.py")
     log:
         "Sample_{sample}/generate_transcript_matrix.log"
     threads: 16
@@ -454,11 +460,11 @@ rule generate_transcript_matrix:
         partition = "norm"
     shell:
         """
-        source ~/py311/bin/activate
-        python {params.matrix_script} \
-            -i {input.counts} \
-            -o {output.matrix} \
-            -p 16 > {log} 2>&1
+
+        {PYTHON:q} {params.matrix_script:q} \
+            -i {input.counts:q} \
+            -o {output.matrix:q} \
+            -p {threads} > {log:q} 2>&1
         """
 
 # Rule 11a.2: Filter transcript matrix
@@ -468,7 +474,7 @@ rule filter_transcript_matrix:
     output:
         filtered_matrix = "Sample_{sample}/transcript_filtered_matrix.tsv"
     params:
-        filter_script = config.get("filter_transcripts_script", "script/filter_transcripts.py"),
+        filter_script = bundled_script("filter_transcripts_script", "filter_transcripts.py"),
         min_cells = config.get("min_expressing_cells", 3),
         min_counts = config.get("min_transcript_counts", 10)
     log:
@@ -481,11 +487,11 @@ rule filter_transcript_matrix:
     shell:
         """
         # Filter matrix based on minimum counts and cells
-        python {params.filter_script} \
-            -i {input.matrix} \
-            -o {output.filtered_matrix} \
+        {PYTHON:q} {params.filter_script:q} \
+            -i {input.matrix:q} \
+            -o {output.filtered_matrix:q} \
             -m {params.min_counts} \
-            -c {params.min_cells} > {log} 2>&1
+            -c {params.min_cells} > {log:q} 2>&1
         """
 
 # Rule 11a.3: Convert filtered transcript matrix to MTX format
@@ -497,7 +503,7 @@ rule transcript_matrix_to_mtx:
         genes_file = "Sample_{sample}/transcript_matrix/features.tsv",
         barcodes_file = "Sample_{sample}/transcript_matrix/barcodes.tsv"
     params:
-        tsv2mtx_script = config.get("tsv2mtx_script", "script/tsv2mtx.py"),
+        tsv2mtx_script = bundled_script("tsv2mtx_script", "tsv2mtx.py"),
         prefix = "Sample_{sample}/transcript_matrix"
     log:
         "Sample_{sample}/transcript_matrix_to_mtx.log"
@@ -509,9 +515,8 @@ rule transcript_matrix_to_mtx:
     shell:
         """
         # Convert to matrix market format
-        source /mnt/ccrsf-ifx/Software/tools/Anaconda/3.11/etc/profile.d/conda.sh
-        conda activate umi-tools
-        python {params.tsv2mtx_script} {input.filtered_matrix} {params.prefix} > {log} 2>&1
+
+        {PYTHON:q} {params.tsv2mtx_script:q} {input.filtered_matrix:q} {params.prefix:q} > {log:q} 2>&1
         """
 
 # Rule 11b.1: Generate initial gene matrix from feature counts
@@ -521,7 +526,7 @@ rule generate_gene_matrix:
     output:
         matrix = "Sample_{sample}/gene_matrix.tsv"
     params:
-        matrix_script = config.get("transcript_matrix_script", "script/transcript_matrix_mp.py")
+        matrix_script = bundled_script("transcript_matrix_script", "transcript_matrix_mp.py")
     log:
         "Sample_{sample}/generate_gene_matrix.log"
     threads: 16
@@ -532,10 +537,10 @@ rule generate_gene_matrix:
     shell:
         """
         # Generate matrix from featureCounts output
-        python {params.matrix_script} \
-            -i {input.counts} \
-            -o {output.matrix} \
-            -p 16 > {log} 2>&1
+        {PYTHON:q} {params.matrix_script:q} \
+            -i {input.counts:q} \
+            -o {output.matrix:q} \
+            -p {threads} > {log:q} 2>&1
         """
 
 # Rule 11b.2: Filter gene matrix
@@ -545,7 +550,7 @@ rule filter_gene_matrix:
     output:
         filtered_matrix = "Sample_{sample}/gene_filtered_matrix.tsv"
     params:
-        filter_script = config.get("filter_transcripts_script", "script/filter_transcripts.py"),
+        filter_script = bundled_script("filter_transcripts_script", "filter_transcripts.py"),
         min_cells = config.get("min_expressing_cells", 3),
         min_counts = config.get("min_gene_counts", 10)
     log:
@@ -558,11 +563,11 @@ rule filter_gene_matrix:
     shell:
         """
         # Filter matrix based on minimum counts and cells
-        python {params.filter_script} \
-            -i {input.matrix} \
-            -o {output.filtered_matrix} \
+        {PYTHON:q} {params.filter_script:q} \
+            -i {input.matrix:q} \
+            -o {output.filtered_matrix:q} \
             -m {params.min_counts} \
-            -c {params.min_cells} > {log} 2>&1
+            -c {params.min_cells} > {log:q} 2>&1
         """
 
 # Rule 11b.3: Convert filtered gene matrix to MTX format
@@ -574,7 +579,7 @@ rule gene_matrix_to_mtx:
         genes_file = "Sample_{sample}/gene_matrix/features.tsv",
         barcodes_file = "Sample_{sample}/gene_matrix/barcodes.tsv"
     params:
-        tsv2mtx_script = config.get("tsv2mtx_script", "script/tsv2mtx.py"),
+        tsv2mtx_script = bundled_script("tsv2mtx_script", "tsv2mtx.py"),
         prefix = "Sample_{sample}/gene_matrix"
     log:
         "Sample_{sample}/gene_matrix_to_mtx.log"
@@ -586,9 +591,8 @@ rule gene_matrix_to_mtx:
     shell:
         """
         # Convert to matrix market format
-        source /mnt/ccrsf-ifx/Software/tools/Anaconda/3.11/etc/profile.d/conda.sh
-        conda activate umi-tools
-        python {params.tsv2mtx_script} {input.filtered_matrix} {params.prefix} > {log} 2>&1
+
+        {PYTHON:q} {params.tsv2mtx_script:q} {input.filtered_matrix:q} {params.prefix:q} > {log:q} 2>&1
         """
 
 # Rule 12: Create transcript-to-gene mapping
@@ -598,7 +602,7 @@ rule create_tx2gene:
     output:
         tx2gene = "Sample_{sample}/tx2gene.tsv"
     params:
-        tx2gene_script = config.get("create_tx2gene_script", "create_tx2gene.py")
+        tx2gene_script = bundled_script("create_tx2gene_script", "create_tx2gene.py")
     log:
         "Sample_{sample}/create_tx2gene.log"
     threads: 1
@@ -608,7 +612,7 @@ rule create_tx2gene:
         partition = "norm"
     shell:
         """
-        python {params.tx2gene_script} {input.gtf} {output.tx2gene} > {log} 2>&1
+        {PYTHON:q} {params.tx2gene_script} {input.gtf:q} {output.tx2gene:q} > {log:q} 2>&1
         """
 
 # Rule 13: Generate alternative gene-level matrix from transcript-level counts
@@ -623,7 +627,7 @@ rule transcript_to_gene_matrix:
         genes_file = "Sample_{sample}/tx2gene_matrix.genes.txt",
         barcodes_file = "Sample_{sample}/tx2gene_matrix.barcodes.txt"
     params:
-        tx2gene_matrix_script = config.get("tx2gene_matrix_script", "tx2gene_matrix.py"),
+        tx2gene_matrix_script = bundled_script("tx2gene_matrix_script", "tx2gene_matrix.py"),
         output_prefix = "Sample_{sample}/tx2gene",
         min_cells = config.get("min_expressing_cells", 3),
         min_counts = config.get("min_gene_counts", 10)
@@ -636,14 +640,13 @@ rule transcript_to_gene_matrix:
         partition = "norm"
     shell:
         """
-        source /mnt/ccrsf-ifx/Software/tools/Anaconda/3.11/etc/profile.d/conda.sh
-        conda activate umi-tools
-        python {params.tx2gene_matrix_script} \
-            {input.transcript_matrix} \
-            {input.tx2gene} \
-            {params.output_prefix} \
+
+        {PYTHON:q} {params.tx2gene_matrix_script:q} \
+            {input.transcript_matrix:q} \
+            {input.tx2gene:q} \
+            {params.output_prefix:q} \
             {params.min_cells} \
-            {params.min_counts} > {log} 2>&1
+            {params.min_counts} > {log:q} 2>&1
         """
 
 # Rule 14: Run MultiQC for quality control reporting
@@ -662,7 +665,7 @@ rule multiqc:
         partition = "norm"
     shell:
         """
-        multiqc -f -n multiqc_report.html ./ > {log} 2>&1
+        multiqc -f -n multiqc_report.html ./ > {log:q} 2>&1
         """
 
 # Rule 15: Generate log summary reports
@@ -673,7 +676,7 @@ rule log_parser:
         log_summary = "sample_logs.csv",
         read_flow = "sample_logs_read_flow.csv"
     params:
-        parser_script = "script/sc_log_parser.py",
+        parser_script = str(SCRIPT_DIR / "sc_log_parser.py"),
         results_dir = "./"
     log:
         "sc_log_parser.log"
@@ -684,5 +687,5 @@ rule log_parser:
         partition = "short"
     shell:
         """
-        python {params.parser_script} {params.results_dir} {output.log_summary} > {log} 2>&1
+        {PYTHON:q} {params.parser_script:q} {params.results_dir:q} {output.log_summary:q} > {log:q} 2>&1
         """
